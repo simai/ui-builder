@@ -28,6 +28,16 @@ const CORE_MODULES = Object.freeze({
     "page-language": "core/js/page-language",
     "position": "core/js/position",
     "control-spacing": "core/js/control-spacing",
+    // The element layer (stand 25, 2026-10-28): one instance per page.
+    "element-manifest": "core/js/element-manifest",
+    "aliases": "core/js/aliases",
+    "alias-table": "core/js/alias-table",
+    "host-port": "core/js/host-port",
+    "deprecations": "core/js/deprecations",
+    "page-actions": "core/js/page-actions",
+    "layer-stack": "core/js/layer-stack",
+    "open-surface-mark": "core/js/open-surface-mark",
+    "instance-path": "core/js/instance-path",
 });
 
 function withoutExtension(file)
