@@ -27,6 +27,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { spawnSync } = require("node:child_process");
 const { assertCoreRelations, coreRule, coreRuleName } = require("./packageCore");
+const { RULE_SCRIPT_TIME_LIMIT_MS } = require("./ruleScriptLimit");
 
 const PACKAGE_NAME = /^[a-z][a-z0-9-]*$/u;
 const COMPONENT_FOLDER = /^[a-z][a-z0-9-]*$/u;
@@ -366,7 +367,7 @@ function collectPackageRules(sourceRoot, components)
         vm.runInContext(fs.readFileSync(source, "utf8"), context, {
             displayErrors: true,
             filename: source,
-            timeout: 100,
+            timeout: RULE_SCRIPT_TIME_LIMIT_MS,
         });
         const written = Object.keys(sandbox.SF.RuleLoader);
 

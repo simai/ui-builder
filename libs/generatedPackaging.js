@@ -5,6 +5,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const pako = require("pako");
 const crypto = require("node:crypto");
+const { RULE_SCRIPT_TIME_LIMIT_MS } = require("./ruleScriptLimit");
 const {
     materializeLegacyRuntimeCompatibility,
 } = require("./legacyRuntimeCompatibility");
@@ -601,7 +602,7 @@ function collectRuleManifest(sourceRoot)
             vm.runInContext(fs.readFileSync(source, "utf8"), context, {
                 displayErrors: true,
                 filename: source,
-                timeout: 100,
+                timeout: RULE_SCRIPT_TIME_LIMIT_MS,
             });
 
             for (const [name, value] of Object.entries(sandbox.SF.RuleLoader))
