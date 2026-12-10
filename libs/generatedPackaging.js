@@ -273,6 +273,28 @@ function materializeSourceAssets(plan)
                 });
             }
         }
+
+        // The SIMAI Framework Data Format (sf.data), one folder per line:
+        // core/contracts/data/sf.data/<major>.<minor>/. Its SPEC, kit and
+        // reference mock are Markdown and Python, which the extension rule
+        // drops, so the folder ships through its normative-file lock like the
+        // composition contracts (ui-source tools/data/sync-standard.mjs).
+        const formatRoot = path.join(contractsRoot, "data", "sf.data");
+
+        if (fs.existsSync(formatRoot) && fs.lstatSync(formatRoot).isDirectory())
+        {
+            for (const line of fs.readdirSync(formatRoot).sort())
+            {
+                if (/^[0-9]+\.[0-9]+$/u.test(line))
+                {
+                    normativeLocks.push({
+                        contractRoot: path.join(formatRoot, line),
+                        schema: "simai.sf-data.standard-contract-lock.v1",
+                        label: `sf.data ${line}`,
+                    });
+                }
+            }
+        }
     }
 
     for (const { contractRoot, schema, label } of normativeLocks)
