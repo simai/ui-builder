@@ -289,7 +289,7 @@ function materializeSourceAssets(plan)
                 {
                     normativeLocks.push({
                         contractRoot: path.join(formatRoot, line),
-                        schema: "simai.sf-data.standard-contract-lock.v1",
+                        schema: "simai.sf-data.standard-contract-lock",
                         label: `sf.data ${line}`,
                     });
                 }

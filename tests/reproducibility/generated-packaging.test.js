@@ -178,7 +178,8 @@ test("the sf.data standard ships its lock-listed SPEC, kit and mock whatever the
     writeFile(subject.sourceRoot, "core/contracts/data/sf.data/draft/README.md", "not a line\n");
     const normativeFiles = Object.fromEntries(Object.entries(files).map(([name, text]) => [name, digest(text)]));
     const lock = writeFile(subject.sourceRoot, `${prefix}contract.lock.json`, JSON.stringify({
-        schema: "simai.sf-data.standard-contract-lock.v1",
+        schema: "simai.sf-data.standard-contract-lock",
+        schema_version: 1,
         version: "1.0.2",
         normativeFiles,
     }));
