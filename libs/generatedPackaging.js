@@ -291,18 +291,31 @@ function materializeSourceAssets(plan)
                         contractRoot: path.join(formatRoot, line),
                         schema: "simai.sf-data.standard-contract-lock",
                         label: `sf.data ${line}`,
+                        required: true,
                     });
                 }
             }
         }
     }
 
-    for (const { contractRoot, schema, label } of normativeLocks)
+    for (const { contractRoot, schema, label, required } of normativeLocks)
     {
         const lockPath = path.join(contractRoot, "contract.lock.json");
 
-        if (!plan.entries.some((entry) => entry.target === "core") || !fs.existsSync(lockPath))
+        if (!plan.entries.some((entry) => entry.target === "core"))
         {
+            continue;
+        }
+
+        if (!fs.existsSync(lockPath))
+        {
+            // A line of sf.data without its lock would ship without its
+            // Markdown and Python files, silently (desk return R2, G1 round 1).
+            if (required)
+            {
+                throw new Error(`${label} has no normative-file lock (contract.lock.json): its SPEC, kit and mock would not ship`);
+            }
+
             continue;
         }
 

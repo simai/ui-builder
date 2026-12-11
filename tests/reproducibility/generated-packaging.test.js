@@ -202,6 +202,9 @@ test("the sf.data standard ships its lock-listed SPEC, kit and mock whatever the
         writeFile(subject.sourceRoot, `${prefix}kit/run.py`, files["kit/run.py"]);
         fs.writeFileSync(lock, JSON.stringify({ schema: "simai.composition.recipe-contract-lock.v1", normativeFiles }));
         assert.throws(() => materializeGeneratedPackaging(subject.plan), /invalid sf\.data 1\.0 normative-file lock/);
+        // A line folder without its lock is refused, never skipped (desk R2).
+        fs.rmSync(lock);
+        assert.throws(() => materializeGeneratedPackaging(subject.plan), /sf\.data 1\.0 has no normative-file lock \(contract\.lock\.json\): its SPEC, kit and mock would not ship/);
     }
     finally
     {
