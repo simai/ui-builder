@@ -162,6 +162,56 @@ test("Core packages capability bundle Markdown only from its own verified lock",
     }
 });
 
+test("the sf.data standard ships its lock-listed SPEC, kit and mock whatever their extension", () => {
+    const subject = fixture();
+    const prefix = "core/contracts/data/sf.data/1.0/";
+    const digest = (text) => `sha256:${crypto.createHash("sha256").update(text).digest("hex")}`;
+    const files = {
+        "SPEC.md": "# SIMAI Framework Data Format (sf.data) 1.0.2\n",
+        "kit/run.py": "print('kit')\n",
+        "mock/engine.py": "ENGINE = 1\n",
+        "schemas/request.schema.json": "{}\n",
+    };
+    const input = writeFile(subject.sourceRoot, "core/index.js", "export {};\n");
+    for (const [name, text] of Object.entries(files)) writeFile(subject.sourceRoot, `${prefix}${name}`, text);
+    writeFile(subject.sourceRoot, `${prefix}notes.md`, "not listed\n");
+    writeFile(subject.sourceRoot, "core/contracts/data/sf.data/draft/README.md", "not a line\n");
+    const normativeFiles = Object.fromEntries(Object.entries(files).map(([name, text]) => [name, digest(text)]));
+    const lock = writeFile(subject.sourceRoot, `${prefix}contract.lock.json`, JSON.stringify({
+        schema: "simai.sf-data.standard-contract-lock",
+        schema_version: 1,
+        version: "1.0.2",
+        normativeFiles,
+    }));
+    subject.plan.entries = [{ input, key: "core", target: "core",
+        outputDirectory: path.join(subject.outputRoot, "core") }];
+    writeFile(subject.outputRoot, ".compat/utility-full/css/utility.full.css", "");
+
+    try
+    {
+        materializeGeneratedPackaging(subject.plan);
+        for (const [name, text] of Object.entries(files))
+        {
+            assert.equal(fs.readFileSync(path.join(subject.outputRoot, `${prefix}${name}`), "utf8"), text, name);
+        }
+        assert.equal(fs.existsSync(path.join(subject.outputRoot, `${prefix}contract.lock.json`)), true);
+        assert.equal(fs.existsSync(path.join(subject.outputRoot, `${prefix}notes.md`)), false);
+        assert.equal(fs.existsSync(path.join(subject.outputRoot, "core/contracts/data/sf.data/draft/README.md")), false);
+        writeFile(subject.sourceRoot, `${prefix}kit/run.py`, "print('changed')\n");
+        assert.throws(() => materializeGeneratedPackaging(subject.plan), /sf\.data 1\.0 normative digest mismatch/);
+        writeFile(subject.sourceRoot, `${prefix}kit/run.py`, files["kit/run.py"]);
+        fs.writeFileSync(lock, JSON.stringify({ schema: "simai.composition.recipe-contract-lock.v1", normativeFiles }));
+        assert.throws(() => materializeGeneratedPackaging(subject.plan), /invalid sf\.data 1\.0 normative-file lock/);
+        // A line folder without its lock is refused, never skipped (desk R2).
+        fs.rmSync(lock);
+        assert.throws(() => materializeGeneratedPackaging(subject.plan), /sf\.data 1\.0 has no normative-file lock \(contract\.lock\.json\): its SPEC, kit and mock would not ship/);
+    }
+    finally
+    {
+        fs.rmSync(subject.workspace, { force: true, recursive: true });
+    }
+});
+
 test("Core packages lock-listed normative Markdown and rejects incomplete or changed bytes", () => {
     const subject = fixture();
     const prefix = "core/contracts/composition-recipe-v1/";
