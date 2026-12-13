@@ -9,11 +9,16 @@ All notable changes to `ui-builder` are documented in this file.
 - A package's component tags (2026-12-13): a package folder's
   `contracts/component-tags.v1.json` (ui-source's format
   `simai.framework.component-tags` 1, from ui-source group build 32) is checked
-  against the built rule file and copied unchanged beside `smart/`, so it is in
-  the output's files, manifest digest and `package-<name>.tar`; the report and
-  the receipt carry a `component_tags` block, and `sf-build package` lays it at
-  `<out>/contracts/component-tags.v1.json`. Nothing else may lie beside
-  `smart/`; a package without the file builds as before.
+  against the built rule file and shipped as a release asset of its own,
+  `component-tags.v1.json`, beside `package-<name>.tar`; the archive and the
+  output stay `smart/` only, byte for byte as without the file (Larena's
+  runtime packer refuses any other entry). The report and the receipt carry a
+  `component_tags` block (asset, sha256); `sf-build package` lays it at
+  `<out>/component-tags.v1.json`; the release route uploads and checks it. A
+  build under a dated alias of the package's name (ui-source
+  `packages/<name>.package.json` `alias_of`: `larena` for `pro` until
+  2027-01-01) takes the file of the name it aliases. A package without the
+  file builds as before.
 - A language file's script form ships (2026-11-17, ui-source owner decision
   C282: Russian is a language file). `materializeSourceAssets` copies
   `core/lang/<code>.js` (`LANGUAGE_SCRIPT` in `libs/generatedPackaging.js`)

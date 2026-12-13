@@ -21,7 +21,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
 const { undeclaredRelations } = require("./packageRelations");
-const { COMPONENT_TAGS, resolvePackageSource } = require("./packageProduct");
+const { COMPONENT_TAGS_ASSET, resolvePackageSource } = require("./packageProduct");
 const { buildThemePackage, layThemePackage, themeReceipt } = require("./themePackage");
 
 const {
@@ -502,23 +502,28 @@ async function runReceipt(reportPath, ui, onProgress)
     const receiptPath = path.join(workspace, "package-receipt.json");
     const receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
 
-    return { receipt, receiptPath, archivePath: path.join(workspace, receipt.output.archive), warnings };
+    return {
+        receipt,
+        receiptPath,
+        archivePath: path.join(workspace, receipt.output.archive),
+        ...(receipt.component_tags ? { componentTagsPath: path.join(workspace, receipt.component_tags.asset) } : {}),
+        warnings,
+    };
 }
 
 /**
- * Lay <out>/smart, a set's passport <out>/set.json, the package's component
- * tags <out>/contracts/component-tags.v1.json, package-receipt.json and
- * package-<name>.tar.
+ * Lay <out>/smart, a set's passport <out>/set.json, package-receipt.json,
+ * package-<name>.tar and, when the package has them, its component tags
+ * <out>/component-tags.v1.json (an asset beside the archive, not in it).
  */
 function layPackage(out, report, workspaceRoot, receiptFiles)
 {
-    const { receipt, receiptPath, archivePath } = receiptFiles;
+    const { receipt, receiptPath, archivePath, componentTagsPath } = receiptFiles;
     const output = path.join(workspaceRoot, report.output);
     // The product is what the build wrote: smart/ and, for a component set,
     // its passport set.json beside it (verify-package-reproducibility.cjs).
-    // and the package's component tags beside them.
-    const product = [...(report.set ? ["set.json"] : []), ...(report.component_tags ? [COMPONENT_TAGS] : []), "smart"];
-    const laidFiles = new Set(["package-receipt.json", receipt.output.archive]);
+    const product = report.set ? ["set.json", "smart"] : ["smart"];
+    const laidFiles = new Set(["package-receipt.json", receipt.output.archive, ...(componentTagsPath ? [COMPONENT_TAGS_ASSET] : [])]);
 
     layOut(out, staging => {
         copyTree(path.join(output, "smart"), path.join(staging, "smart"));
@@ -528,10 +533,9 @@ function layPackage(out, report, workspaceRoot, receiptFiles)
             fs.copyFileSync(path.join(output, "set.json"), path.join(staging, "set.json"));
         }
 
-        if (report.component_tags)
+        if (componentTagsPath)
         {
-            fs.mkdirSync(path.join(staging, path.dirname(COMPONENT_TAGS)), { recursive: true });
-            fs.copyFileSync(path.join(output, COMPONENT_TAGS), path.join(staging, COMPONENT_TAGS));
+            fs.copyFileSync(componentTagsPath, path.join(staging, COMPONENT_TAGS_ASSET));
         }
 
         fs.copyFileSync(receiptPath, path.join(staging, "package-receipt.json"));
@@ -548,7 +552,8 @@ function layPackage(out, report, workspaceRoot, receiptFiles)
         }
 
         if (sha256(`${JSON.stringify(laid)}\n`) !== receipt.output.manifest_sha256
-            || sha256(fs.readFileSync(path.join(staging, receipt.output.archive))) !== receipt.output.archive_sha256)
+            || sha256(fs.readFileSync(path.join(staging, receipt.output.archive))) !== receipt.output.archive_sha256
+            || (componentTagsPath && sha256(fs.readFileSync(path.join(staging, COMPONENT_TAGS_ASSET))) !== receipt.component_tags.sha256))
         {
             throw new SfBuildError("OUTPUT_MISMATCH", `the files laid in ${staging} are not the ones the receipt pins`);
         }
@@ -558,7 +563,7 @@ function layPackage(out, report, workspaceRoot, receiptFiles)
         archive: path.join(out, receipt.output.archive),
         receipt: path.join(out, "package-receipt.json"),
         ...(report.set ? { passport: path.join(out, "set.json") } : {}),
-        ...(report.component_tags ? { component_tags: path.join(out, COMPONENT_TAGS) } : {}),
+        ...(componentTagsPath ? { component_tags: path.join(out, COMPONENT_TAGS_ASSET) } : {}),
         root: out,
         runtime: path.join(out, "smart"),
     };

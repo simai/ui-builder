@@ -499,3 +499,55 @@ test("a release built over no free pair binds its lock alone, with no pair range
     assert.match(published.stdout, /no free pair: fx-[0-9a-f]{12} carries no pair range/u);
     assert.equal(fs.existsSync(path.join(repo, "contracts/pair-ranges")), false);
 });
+
+test("a package's component tags go out as a release asset of their own, never inside the archive", () => {
+    const { repo, revision, workspace } = setRelease();
+    const plain = setRelease();
+    const env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" };
+    const tags = `${JSON.stringify({
+        schema: "simai.framework.component-tags",
+        schema_version: 1,
+        summary: "fixture",
+        counts: { fx: 1 },
+        elsewhere: [],
+        entries: [{ tag: "sf-glow", package: "fx", version: "1.0.0", loaded_by: "loader", rule: "cl-glow", id: "smart.glow" }],
+    }, null, 2)}\n`;
+    const asset = "wave-1/output/assets/fx/component-tags.v1.json";
+    writeFile(workspace, asset, tags);
+    const reportPath = path.join(workspace, "report.json");
+    const report = JSON.parse(fs.readFileSync(reportPath, "utf8"));
+    report.component_tags = { source: "contracts/component-tags.v1.json", path: asset, sha256: sha256(tags) };
+    fs.writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`);
+
+    const work = path.join(workspace, "release");
+    const published = run("bash", [PUBLISH, "--report", reportPath, "--repo", repo, "--version", "1.0.0", "--subject", "s", "--work", work], { env });
+    assert.equal(published.status, 0, published.stderr + published.stdout);
+    const plainWork = path.join(plain.workspace, "release");
+    assert.equal(run("bash", [PUBLISH, "--report", path.join(plain.workspace, "report.json"), "--repo", plain.repo, "--version", "1.0.0", "--subject", "s", "--work", plainWork], { env }).status, 0);
+
+    const id = `fx-${revision.slice(0, 12)}`;
+    const assets = path.join(work, "assets");
+    assert.deepEqual(fs.readdirSync(assets).sort(), [
+        "component-tags.v1.json", `package-${id}.tar`, "package-fx.tar", "package-fx.tar.sha256", "package-receipt.json", `set-${id}.json`,
+    ]);
+    assert.equal(fs.readFileSync(path.join(assets, "component-tags.v1.json"), "utf8"), tags);
+    const receipt = JSON.parse(fs.readFileSync(path.join(assets, "package-receipt.json"), "utf8"));
+    assert.equal(receipt.component_tags.sha256, sha256(tags));
+    assert.equal(receipt.component_tags.asset, "component-tags.v1.json");
+    // The archive is the one the same build without tags gives, and holds no entry for them.
+    assert.equal(sha256(fs.readFileSync(path.join(assets, "package-fx.tar"))), sha256(fs.readFileSync(path.join(plainWork, "assets/package-fx.tar"))));
+    const listing = run("tar", ["-tf", path.join(assets, "package-fx.tar")]);
+    assert.ok(!listing.stdout.includes("component-tags"), listing.stdout);
+    assert.ok(!git(repo, "ls-tree", "-r", "--name-only", "HEAD", "package/dist").includes("component-tags"), "the release build holds no tags");
+
+    const check = () => run("python3", [ASSETS, "check", "--dir", assets, "--release", id]);
+    assert.equal(check().status, 0, check().stderr);
+    const dry = run("bash", [UPLOAD, "--assets", assets, "--release", id, "--github", "example/ui-fx", "--dry-run"]);
+    assert.equal(dry.status, 0, dry.stderr);
+    assert.ok(dry.stdout.includes(path.join(assets, "component-tags.v1.json")), "the release uploads the tags");
+
+    fs.writeFileSync(path.join(assets, "component-tags.v1.json"), tags.replace("1.0.0", "9.9.9"));
+    assert.match(check().stderr, /component-tags\.v1\.json is not the component tags the receipt names/u);
+    fs.rmSync(path.join(assets, "component-tags.v1.json"));
+    assert.match(check().stderr, /missing assets component-tags\.v1\.json/u);
+});

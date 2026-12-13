@@ -10,9 +10,11 @@ const test = require("node:test");
 
 const {
     COMPONENT_TAGS,
+    COMPONENT_TAGS_ASSET,
     checkComponentTags,
     collectPackageRules,
     materializePackageOverlay,
+    packageAliasOf,
     readPackageRuleFile,
     renderPackageRuleFile,
     resolvePackageSource,
@@ -555,21 +557,20 @@ function componentTags(rules, name = "acme", drop = [])
     }, null, 2)}\n`;
 }
 
-/** Lay `bytes` as the output's component tags, and hash it into the report as the build does. */
-function withComponentTags(workspace, output, bytes, { report = true } = {})
+/** Lay `bytes` as the build lays the component tags (an asset outside the output), and name it in the report. */
+function withComponentTags(workspace, bytes, alias = undefined)
 {
-    writeFile(output, COMPONENT_TAGS, bytes);
+    const asset = "wave-1/output/assets/acme/component-tags.v1.json";
+    writeFile(workspace, asset, bytes);
     const reportPath = path.join(workspace, "report.json");
     const value = JSON.parse(fs.readFileSync(reportPath, "utf8"));
-    const files = filesUnder(output);
-    value.products.package.files_count = files.length;
-    value.products.package.manifest_sha256 = sha256(`${JSON.stringify(files)}\n`);
-    if (report) value.component_tags = { path: COMPONENT_TAGS, sha256: sha256(bytes) };
+    value.component_tags = { source: COMPONENT_TAGS, path: asset, sha256: sha256(bytes), ...(alias ? { alias } : {}) };
     fs.writeFileSync(reportPath, `${JSON.stringify(value, null, 2)}\n`);
 }
 
-test("the build checks a package's component tags against its rule file before it lays them", () => {
+test("the build checks a package's component tags against its rule file, under its name or a dated alias of it", () => {
     assert.equal(COMPONENT_TAGS, "contracts/component-tags.v1.json");
+    assert.equal(COMPONENT_TAGS_ASSET, "component-tags.v1.json");
     assert.equal(checkComponentTags(Buffer.from(componentTags(RULES)), "acme", RULES).entries.length, 2);
     assert.throws(() => checkComponentTags(Buffer.from(componentTags(RULES, "other")), "acme", RULES), /entries of package other, built as acme/u);
     assert.throws(() => checkComponentTags(Buffer.from(componentTags(RULES, "acme", ["sf-widget"])), "acme", RULES),
@@ -578,40 +579,68 @@ test("the build checks a package's component tags against its rule file before i
     assert.throws(() => checkComponentTags(Buffer.from(componentTags(extra)), "acme", RULES), /sf-extra: the entry names rule cl-extra, no rule lists it/u);
     assert.throws(() => checkComponentTags(Buffer.from("{\"schema\":\"other\"}\n"), "acme", RULES), /not simai\.framework\.component-tags/u);
     assert.throws(() => checkComponentTags(Buffer.from("not json"), "acme", RULES), /contracts\/component-tags\.v1\.json is not JSON/u);
+
+    // larena -> pro: a build under the dated alias takes the file of the name it aliases, until remove_after.
+    const alias = { of: "pro", remove_after: "2027-01-01", reference: "packages/larena.package.json" };
+    const pro = Buffer.from(componentTags(RULES, "pro"));
+    assert.equal(checkComponentTags(pro, "larena", RULES, { alias, asOf: "2027-01-01" }).entries.length, 2);
+    assert.throws(() => checkComponentTags(pro, "larena", RULES, { alias, asOf: "2027-01-02" }), /larena was a dated alias of pro until 2027-01-01; build as pro/u);
+    assert.throws(() => checkComponentTags(Buffer.from(componentTags(RULES, "larena")), "larena", RULES, { alias, asOf: "2026-12-13" }),
+        /entries of package larena, built as larena \(a dated alias of pro\)/u);
+    assert.throws(() => checkComponentTags(pro, "larena", RULES), /entries of package pro, built as larena/u, "no alias, no pass");
+
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "package-alias-"));
+    writeFile(root, "src/core/contracts/packages/larena.package.json", `${JSON.stringify({ package: "larena", alias_of: "pro", remove_after: "2027-01-01" })}\n`);
+    writeFile(root, "src/core/contracts/packages/pro.package.json", `${JSON.stringify({ package: "pro", provides: [] })}\n`);
+    assert.deepEqual(packageAliasOf(root, "larena"), alias);
+    assert.equal(packageAliasOf(root, "pro"), null);
+    assert.equal(packageAliasOf(root, "acme"), null);
 });
 
-test("a package's component tags ride in the receipt's files and the archive; a disagreeing or unreported file is refused", () => {
+test("a package's component tags are a receipt asset of their own; the archive stays smart/ only", () => {
     const source = "a".repeat(40);
-    const { output, workspace } = packageWorkspace(source, RULES);
+    const plain = packageWorkspace(source, RULES);
+    const before = receipt(plain.workspace);
+    assert.equal(before.result.status, 0, before.result.stderr);
+    assert.equal("component_tags" in before.value, false);
+
+    const { workspace } = packageWorkspace(source, RULES);
     const bytes = componentTags(RULES);
-    withComponentTags(workspace, output, bytes);
+    withComponentTags(workspace, bytes);
     const { result, value } = receipt(workspace);
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(value.component_tags, { path: COMPONENT_TAGS, sha256: sha256(bytes), entries: 2 });
-    assert.ok(value.files.some(item => item.path === COMPONENT_TAGS && item.sha256 === sha256(bytes)));
+    assert.deepEqual(value.component_tags, {
+        asset: "component-tags.v1.json", source: COMPONENT_TAGS, sha256: sha256(bytes), size: Buffer.byteLength(bytes), package: "acme", entries: 2,
+    });
+    assert.equal(fs.readFileSync(path.join(workspace, "component-tags.v1.json"), "utf8"), bytes, "written beside the archive");
+    assert.ok(!value.files.some(item => !item.path.startsWith("smart/")), "not in the files");
+    assert.equal(value.output.manifest_sha256, before.value.output.manifest_sha256);
+    assert.equal(value.output.archive_sha256, before.value.output.archive_sha256, "the archive is the one without tags");
     const listing = spawnSync("tar", ["-tf", path.join(workspace, value.output.archive)], { encoding: "utf8" });
-    assert.equal(listing.status, 0, listing.stderr);
-    assert.deepEqual(listing.stdout.split("\n").filter(line => line.startsWith("contracts")), ["contracts/", COMPONENT_TAGS]);
-    const extracted = spawnSync("tar", ["-xOf", path.join(workspace, value.output.archive), COMPONENT_TAGS], { encoding: "utf8" });
-    assert.equal(extracted.stdout, bytes, "the archive carries the file byte for byte");
+    assert.deepEqual(listing.stdout.split("\n").filter(line => line && !line.startsWith("smart/")), []);
 
-    // Without the file the receipt has no block, as before.
-    const plain = receipt(packageWorkspace(source, RULES).workspace);
-    assert.equal(plain.result.status, 0, plain.result.stderr);
-    assert.equal("component_tags" in plain.value, false);
+    const elsewhere = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "tags-asset-")), "tags.json");
+    assert.equal(receipt(workspace, null, ["--component-tags", elsewhere]).result.status, 0);
+    assert.equal(fs.readFileSync(elsewhere, "utf8"), bytes);
 
     const short = packageWorkspace(source, RULES);
-    withComponentTags(short.workspace, short.output, componentTags(RULES, "acme", ["sf-gauge"]));
+    withComponentTags(short.workspace, componentTags(RULES, "acme", ["sf-gauge"]));
     assert.match(receipt(short.workspace).result.stderr, /sf-gauge: rule cl-gauge lists it, no entry does/u);
 
-    const unreported = packageWorkspace(source, RULES);
-    withComponentTags(unreported.workspace, unreported.output, bytes, { report: false });
-    assert.match(receipt(unreported.workspace).result.stderr, /is in the output, but the report did not copy it/u);
-
     const swapped = packageWorkspace(source, RULES);
-    withComponentTags(swapped.workspace, swapped.output, bytes);
+    withComponentTags(swapped.workspace, bytes);
     const report = JSON.parse(fs.readFileSync(path.join(swapped.workspace, "report.json"), "utf8"));
     report.component_tags.sha256 = "0".repeat(64);
     fs.writeFileSync(path.join(swapped.workspace, "report.json"), JSON.stringify(report));
-    assert.match(receipt(swapped.workspace).result.stderr, /is not the file the build copied/u);
+    assert.match(receipt(swapped.workspace).result.stderr, /is not the component tags the build copied/u);
+
+    // Built as acme under a dated alias of "other": the file is other's.
+    const alias = { of: "other", remove_after: "2027-01-01", reference: "packages/acme.package.json" };
+    const aliased = packageWorkspace(source, RULES);
+    withComponentTags(aliased.workspace, componentTags(RULES, "other"), alias);
+    const taken = receipt(aliased.workspace, null, ["--as-of", "2027-01-01"]);
+    assert.equal(taken.result.status, 0, taken.result.stderr);
+    assert.equal(taken.value.component_tags.package, "other");
+    assert.deepEqual(taken.value.component_tags.alias, alias);
+    assert.match(receipt(aliased.workspace, null, ["--as-of", "2027-01-02"]).result.stderr, /acme was a dated alias of other until 2027-01-01/u);
 });

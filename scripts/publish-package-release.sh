@@ -36,7 +36,9 @@
 #      (package-release-assets.py prepare): package-<set>-<12>.tar and
 #      package-<set>.tar -- the same bytes; consumers fetch the second name,
 #      as they fetch package-pro.tar from a Pro release -- its .sha256, the
-#      receipt, set-<set>-<12>.json and, over a free pair, pair-range.json.
+#      receipt, set-<set>-<12>.json, the package's component tags
+#      component-tags.v1.json when its receipt names them (an asset of its
+#      own, never inside the archive) and, over a free pair, pair-range.json.
 #      scripts/upload-package-release.sh creates the release from them.
 #   7. With --index, adds the release row to the compatibility index
 #      (set-index.py add) and names the range on it (set-index.py range); the
@@ -96,16 +98,14 @@ case "$BRANCH" in main|master) fail "$REPO is on $BRANCH: publish on a release b
 git -C "$REPO" cat-file -e "$PACKAGE_REVISION^{commit}" || fail "$REPO does not hold the built revision $PACKAGE_REVISION"
 git -C "$REPO" merge-base --is-ancestor "$PACKAGE_REVISION" HEAD || fail "the built revision ${PACKAGE_REVISION:0:12} is not on $BRANCH"
 if [ -f "$OUTPUT/set.json" ]; then
-    case "$(ls "$OUTPUT" | tr '\n' ' ' | sed 's/ $//')" in
-        'set.json smart'|'contracts set.json smart') ;;
-        *) fail "a set's output root holds set.json, smart/ and contracts/component-tags.v1.json only" ;;
-    esac
+    [ "$(ls "$OUTPUT" | tr '\n' ' ' | sed 's/ $//')" = 'set.json smart' ] || fail "a set's output root holds set.json and smart/ only"
 fi
 DIST="${PACKAGE_PATH:+$PACKAGE_PATH/}$OUT"
 git -C "$REPO" check-ignore -q "$DIST/probe" && fail "$REPO ignores $DIST (.gitignore): the release would not carry it"
 
 step 'write the receipt'
-RECEIPT_ARGS=(--report "$REPORT" --output "$WORK/package-receipt.json" --archive "$WORK/package-$NAME.tar")
+RECEIPT_ARGS=(--report "$REPORT" --output "$WORK/package-receipt.json" --archive "$WORK/package-$NAME.tar" \
+    --component-tags "$WORK/component-tags.v1.json")
 [ -n "$UI" ] && RECEIPT_ARGS+=(--ui "$UI")
 [ -n "$REGISTRY" ] && RECEIPT_ARGS+=(--registry "$REGISTRY")
 python3 "$BUILDER_ROOT/scripts/write-package-receipt.py" "${RECEIPT_ARGS[@]}" \

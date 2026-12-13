@@ -40,9 +40,44 @@ const LEGACY_SOURCE_LOCK_SCHEMAS = Object.freeze(["simai.framework-pro.source-lo
 const OVERLAY_DIRECTORIES = Object.freeze(["src", "tests", "docs"]);
 const RULE_FILE = "smart/rule.js";
 // The package's component tags, in ui-source's format (simai.framework.component-tags
-// 1, src/core/contracts/component-tags.v1.schema.json): copied from the package
-// folder beside smart/ unchanged, the one file a package may add there.
+// 1, src/core/contracts/component-tags.v1.schema.json), at this path in the
+// package folder. Not product: the build copies it unchanged to a release asset
+// of its own, COMPONENT_TAGS_ASSET, beside the archive; the archive stays
+// smart/ only (Larena's runtime packer refuses any other entry).
 const COMPONENT_TAGS = "contracts/component-tags.v1.json";
+const COMPONENT_TAGS_ASSET = "component-tags.v1.json";
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/u;
+
+/**
+ * The dated alias a package name is in the Framework the package is built
+ * over: ui-source's src/core/contracts/packages/<name>.package.json with
+ * alias_of (larena -> pro until 2027-01-01). Answers {of, remove_after,
+ * reference} or null when the name is no alias there.
+ */
+function packageAliasOf(overlayRoot, packageName)
+{
+    const reference = `packages/${packageName}.package.json`;
+    const file = path.join(overlayRoot, "src/core/contracts", reference);
+
+    if (!fs.existsSync(file))
+    {
+        return null;
+    }
+
+    const value = JSON.parse(fs.readFileSync(file, "utf8"));
+
+    if (!value.alias_of)
+    {
+        return null;
+    }
+
+    if (!PACKAGE_NAME.test(String(value.alias_of)) || !ISO_DATE.test(String(value.remove_after)))
+    {
+        throw new Error(`${reference}: alias_of must name a package and remove_after a date`);
+    }
+
+    return { of: value.alias_of, remove_after: value.remove_after, reference };
+}
 
 function compareCodeUnits(left, right)
 {
@@ -513,13 +548,22 @@ function sha256(value)
 
 /**
  * A package's component tags (`bytes`, its contracts/component-tags.v1.json)
- * against the rules its build wrote: the format, every entry of `packageName`
+ * against the rules its build wrote: the format, every entry of the package
  * and counts saying so, one entry per tag, and the tags with a rule exactly
- * the tags the rules list, each under the rule that lists it. Throws on a
- * disagreement; answers the parsed file.
+ * the tags the rules list, each under the rule that lists it. The package is
+ * `packageName`, or under a dated alias (`alias`, packageAliasOf) the name it
+ * aliases, until remove_after inclusive (`asOf`, default today, UTC). Throws
+ * on a disagreement; answers the parsed file.
  */
-function checkComponentTags(bytes, packageName, rules)
+function checkComponentTags(bytes, packageName, rules, { alias = null, asOf = new Date().toISOString().slice(0, 10) } = {})
 {
+    if (alias && alias.remove_after < asOf)
+    {
+        throw new Error(`${COMPONENT_TAGS}: ${packageName} was a dated alias of ${alias.of} until ${alias.remove_after}; build as ${alias.of}`);
+    }
+
+    const owner = alias ? alias.of : packageName;
+    const built = alias ? `${packageName} (a dated alias of ${owner})` : packageName;
     let value;
 
     try
@@ -545,16 +589,16 @@ function checkComponentTags(bytes, packageName, rules)
         problems.push("no entries");
     }
 
-    const others = [...new Set(entries.map(entry => String(entry?.package)))].filter(name => name !== packageName).sort(compareCodeUnits);
+    const others = [...new Set(entries.map(entry => String(entry?.package)))].filter(name => name !== owner).sort(compareCodeUnits);
 
     if (others.length > 0)
     {
-        problems.push(`entries of package ${others.join(", ")}, built as ${packageName}`);
+        problems.push(`entries of package ${others.join(", ")}, built as ${built}`);
     }
 
-    if (JSON.stringify(value.counts) !== JSON.stringify({ [packageName]: entries.length }))
+    if (JSON.stringify(value.counts) !== JSON.stringify({ [owner]: entries.length }))
     {
-        problems.push(`counts ${JSON.stringify(value.counts)}, ${entries.length} entries of ${packageName}`);
+        problems.push(`counts ${JSON.stringify(value.counts)}, ${entries.length} entries of ${owner}`);
     }
 
     if (new Set(entries.map(entry => entry?.tag)).size !== entries.length)
@@ -602,6 +646,7 @@ function checkComponentTags(bytes, packageName, rules)
 module.exports = {
     COMPONENT_FOLDER,
     COMPONENT_TAGS,
+    COMPONENT_TAGS_ASSET,
     LEGACY_SOURCE_LOCK_SCHEMAS,
     OVERLAY_DIRECTORIES,
     PACKAGE_NAME,
@@ -616,6 +661,7 @@ module.exports = {
     git,
     materializePackageOverlay,
     materializePackageRule,
+    packageAliasOf,
     packageComponents,
     packageRulesWithCore,
     readPackageRuleFile,

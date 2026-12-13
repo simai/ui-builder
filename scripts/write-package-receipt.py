@@ -38,14 +38,19 @@ no package reference in the free release: SIMAI Framework keeps none.
 
 A package may carry its component tags, contracts/component-tags.v1.json
 (format simai.framework.component-tags 1, ui-source
-core/contracts/component-tags.v1.schema.json), beside smart/ in the output.
-Its receipt adds a `component_tags` block, and the file is checked against the
-build: the bytes the build copied, every entry of this package, and the tags
-with a rule exactly the tags the rule file lists, each under its own rule.
+core/contracts/component-tags.v1.schema.json). They are not in the output or
+the archive (which stay smart/ and a set's set.json only): the build copies the
+file to an asset of its own, which this script checks against the build (the
+bytes the build copied, every entry of this package -- or, for a build under a
+dated alias of its name, of the package it aliases, until remove_after -- and
+the tags with a rule exactly the tags the rule file lists, each under its own
+rule), writes beside the archive as component-tags.v1.json (--component-tags),
+and records in a `component_tags` block: the asset's name, sha256 and size.
 
 Usage:
   write-package-receipt.py --report WORKSPACE/report.json [--ui UI]
       [--registry NAMES_JSON] [--output FILE] [--archive FILE]
+      [--component-tags FILE]
 """
 import argparse
 import datetime
@@ -66,6 +71,7 @@ RULE_FILE = 'smart/rule.js'
 RULE_FILE_PATTERN = re.compile(r'(?s)(?://[^\n]*\n)*SF\.RuleLoader\.registerPackage\("([a-z][a-z0-9-]*)", \{\n(?:  api: "(cl-[a-z][a-z0-9-]*)",\n)?  rules: (.*),\n\}\);\n')
 SET_PASSPORT = 'set.json'
 COMPONENT_TAGS = 'contracts/component-tags.v1.json'
+COMPONENT_TAGS_ASSET = 'component-tags.v1.json'
 # Former Smart rule names the free release still answers to: each is a dated
 # redirect to a current rule (the Loader takes a relation that names one as its
 # target) until its remove_after, inclusive.
@@ -187,12 +193,19 @@ def check_set(report, output_root, name, rules, licence, registry_path):
     }
 
 
-def check_component_tags(report, output_root, name, rules):
-    """A package's component tags against its own build."""
-    path = Path(output_root) / COMPONENT_TAGS
+def check_component_tags(report, workspace, name, rules, as_of=None):
+    """A package's component tags, the asset the build copied, against the
+    build. Answers (block, bytes)."""
+    block = report['component_tags']
+    path = Path(workspace) / block['path']
     data = path.read_bytes()
-    if sha(data) != report['component_tags']['sha256']:
-        raise ReceiptError(f'{COMPONENT_TAGS} is not the file the build copied')
+    if sha(data) != block['sha256']:
+        raise ReceiptError(f'{block["path"]} is not the component tags the build copied')
+    alias = block.get('alias')
+    owner = alias['of'] if alias else name
+    built = f'{name} (a dated alias of {owner})' if alias else name
+    if alias and (as_of or today()) > alias['remove_after']:
+        raise ReceiptError(f'{COMPONENT_TAGS}: {name} was a dated alias of {owner} until {alias["remove_after"]}; build as {owner}')
     value = json.loads(data)
     problems = []
     if value.get('schema') != 'simai.framework.component-tags' or value.get('schema_version') != 1:
@@ -200,18 +213,18 @@ def check_component_tags(report, output_root, name, rules):
     entries = value.get('entries') if isinstance(value.get('entries'), list) else []
     if not entries:
         problems.append('no entries')
-    others = sorted({str(entry.get('package')) for entry in entries} - {name})
+    others = sorted({str(entry.get('package')) for entry in entries} - {owner})
     if others:
-        problems.append(f'entries of package {", ".join(others)}, built as {name}')
-    if value.get('counts') != {name: len(entries)}:
-        problems.append(f'counts {value.get("counts")}, {len(entries)} entries of {name}')
+        problems.append(f'entries of package {", ".join(others)}, built as {built}')
+    if value.get('counts') != {owner: len(entries)}:
+        problems.append(f'counts {value.get("counts")}, {len(entries)} entries of {owner}')
+    if len({entry.get('tag') for entry in entries}) != len(entries):
+        problems.append('a tag is listed twice')
     listed = {}
     for rule_name, rule in rules.items():
         for tag in rule.get('tags') or []:
             listed[tag] = rule_name
     said = {entry.get('tag'): entry.get('rule') for entry in entries if entry.get('rule') is not None}
-    if len(said) != len([entry for entry in entries if entry.get('rule') is not None]) or len({entry.get('tag') for entry in entries}) != len(entries):
-        problems.append('a tag is listed twice')
     for tag in sorted(set(listed) - set(said)):
         problems.append(f'{tag}: rule {listed[tag]} lists it, no entry does')
     for tag in sorted(set(said) - set(listed)):
@@ -221,7 +234,15 @@ def check_component_tags(report, output_root, name, rules):
             problems.append(f'{tag}: the entry names rule {said[tag]}, {listed[tag]} lists it')
     if problems:
         raise ReceiptError(f'{COMPONENT_TAGS} and the build disagree:\n  ' + '\n  '.join(problems))
-    return {'path': COMPONENT_TAGS, 'sha256': report['component_tags']['sha256'], 'entries': len(entries)}
+    return {
+        'asset': COMPONENT_TAGS_ASSET,
+        'source': COMPONENT_TAGS,
+        'sha256': block['sha256'],
+        'size': len(data),
+        'package': owner,
+        'entries': len(entries),
+        **({'alias': alias} if alias else {}),
+    }, data
 
 
 # The shared name registry a set's receipt is checked against (--registry);
@@ -583,13 +604,14 @@ def build_receipt(args):
     licence = read_licence(source['root'], source['revision'], source['path'])
     is_set = bool(report.get('set'))
     set_block = check_set(report, output_root, name, component_rules, licence, args.registry) if is_set else None
-    tags_block = check_component_tags(report, output_root, name, component_rules) if report.get('component_tags') else None
-    if tags_block is None and (output_root / COMPONENT_TAGS).exists():
-        raise ReceiptError(f'{COMPONENT_TAGS} is in the output, but the report did not copy it')
+    tags_block, tags_data = check_component_tags(report, workspace, name, component_rules, args.as_of) if report.get('component_tags') else (None, None)
 
     archive = deterministic_tar(output_root, files)
     archive_path = Path(args.archive) if args.archive else workspace / f'package-{name}.tar'
     archive_path.write_bytes(archive)
+    if tags_data is not None:
+        tags_path = Path(args.component_tags) if args.component_tags else archive_path.parent / COMPONENT_TAGS_ASSET
+        tags_path.write_bytes(tags_data)
 
     treeish = f'{source["revision"]}:{source["path"]}' if source['path'] else source['revision'] + '^{tree}'
     framework = {'source': {'repository': 'simai/ui-source', 'revision': report['source_revision']}, 'release': None}
@@ -695,6 +717,7 @@ def main():
     parser.add_argument('--as-of', help='the date (YYYY-MM-DD) a forwarded relation must still be live on; default: today, UTC')
     parser.add_argument('--output', type=Path, help='default: package-receipt.json beside the report')
     parser.add_argument('--archive', type=Path, help='default: package-<name>.tar beside the report')
+    parser.add_argument('--component-tags', type=Path, help='where to write the component tags asset; default: component-tags.v1.json beside the archive')
     args = parser.parse_args()
     if args.as_of is not None and not re.fullmatch(r'\d{4}-\d{2}-\d{2}', args.as_of):
         parser.error('--as-of takes a date, YYYY-MM-DD')

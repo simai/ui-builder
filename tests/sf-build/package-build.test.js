@@ -296,11 +296,14 @@ function widgetTags(rule = "cl-widget")
     }, null, 2)}\n`;
 }
 
-test("sf-build package lays a package's contracts/component-tags.v1.json beside smart/ and in its archive", { timeout: TIMEOUT }, async () => {
+test("sf-build package keeps a package's component tags out of its archive and lays them beside it", { timeout: TIMEOUT }, async () => {
     const { product, root, uiSource } = fixture();
 
     try
     {
+        const plain = sfBuild(["package", "--ui-source", uiSource, "--out", path.join(root, "plain")], product);
+        assert.equal(plain.status, 0, JSON.stringify(plain.value.error));
+
         const tags = widgetTags();
         fs.mkdirSync(path.join(product, "resources/ui/contracts"), { recursive: true });
         fs.writeFileSync(path.join(product, "resources/ui/contracts/component-tags.v1.json"), tags);
@@ -310,16 +313,18 @@ test("sf-build package lays a package's contracts/component-tags.v1.json beside 
         const out = path.join(root, "out");
         const built = sfBuild(["package", "--ui-source", uiSource, "--out", out], product);
         assert.equal(built.status, 0, JSON.stringify(built.value.error));
-        assert.equal(built.value.out.component_tags, path.join(out, "contracts/component-tags.v1.json"));
-        assert.deepEqual(fs.readdirSync(out).sort(), ["contracts", "package-acme.tar", "package-receipt.json", "smart"]);
-        assert.deepEqual(fs.readdirSync(path.join(out, "contracts")), ["component-tags.v1.json"]);
-        assert.equal(fs.readFileSync(path.join(out, "contracts/component-tags.v1.json"), "utf8"), tags, "laid byte for byte");
+        assert.equal(built.value.out.component_tags, path.join(out, "component-tags.v1.json"));
+        assert.deepEqual(fs.readdirSync(out).sort(), ["component-tags.v1.json", "package-acme.tar", "package-receipt.json", "smart"]);
+        assert.equal(fs.readFileSync(path.join(out, "component-tags.v1.json"), "utf8"), tags, "laid byte for byte");
 
         const receipt = JSON.parse(fs.readFileSync(path.join(out, "package-receipt.json"), "utf8"));
-        assert.deepEqual(receipt.component_tags, { path: "contracts/component-tags.v1.json", sha256: sha256(tags), entries: 1 });
-        assert.ok(receipt.files.some(item => item.path === "contracts/component-tags.v1.json"));
-        const listing = spawnSync("tar", ["-tf", path.join(out, "package-acme.tar")], { encoding: "utf8" });
-        assert.match(listing.stdout, /^contracts\/component-tags\.v1\.json$/mu);
+        assert.deepEqual(receipt.component_tags, {
+            asset: "component-tags.v1.json", source: "contracts/component-tags.v1.json", sha256: sha256(tags), size: Buffer.byteLength(tags), package: "acme", entries: 1,
+        });
+        assert.ok(receipt.files.every(item => item.path.startsWith("smart/")));
+        // The archive is byte for byte the one of the same package without the file.
+        assert.equal(built.value.output.archive_sha256, plain.value.output.archive_sha256);
+        assert.equal(built.value.output.manifest_sha256, plain.value.output.manifest_sha256);
 
         // A file that disagrees with the rule file stops the build; nothing is laid.
         fs.writeFileSync(path.join(product, "resources/ui/contracts/component-tags.v1.json"), widgetTags("cl-other"));
@@ -328,6 +333,51 @@ test("sf-build package lays a package's contracts/component-tags.v1.json beside 
         assert.equal(refused.status, 1);
         assert.match(fs.readFileSync(path.join(root, "refused-ws/report.json"), "utf8"), /sf-widget: the entry names rule cl-other, cl-widget lists it/u);
         assert.ok(!fs.existsSync(path.join(root, "refused")), "nothing is laid");
+    }
+    finally
+    {
+        fs.rmSync(root, { force: true, recursive: true });
+    }
+});
+
+test("sf-build package builds under a dated alias of the package's name (larena -> pro) and keeps the file of the name it aliases", { timeout: TIMEOUT }, async () => {
+    const { product, root, uiSource } = fixture();
+
+    try
+    {
+        // ui-source names larena a dated alias of acme, as packages/larena.package.json names it one of pro.
+        fs.mkdirSync(path.join(uiSource, "src/core/contracts/packages"), { recursive: true });
+        fs.writeFileSync(path.join(uiSource, "src/core/contracts/packages/larena.package.json"),
+            `${JSON.stringify({ package: "larena", alias_of: "acme", remove_after: "2999-12-31" })}\n`);
+        git(uiSource, "add", "-A");
+        git(uiSource, "commit", "-q", "-m", "alias");
+        const pin = git(uiSource, "rev-parse", "HEAD");
+
+        // A lock that names no package builds under either name, as ui-pro's does.
+        const tags = widgetTags();
+        fs.writeFileSync(path.join(product, "resources/ui/framework.lock.json"), `${JSON.stringify({
+            schema: "simai.framework.product-package-source-lock.v1",
+            source: { repository: "simai/ui-source", revision: pin },
+        })}\n`);
+        fs.mkdirSync(path.join(product, "resources/ui/contracts"), { recursive: true });
+        fs.writeFileSync(path.join(product, "resources/ui/contracts/component-tags.v1.json"), tags);
+        git(product, "add", "-A");
+        git(product, "commit", "-q", "-m", "component tags, no package in the lock");
+
+        const out = path.join(root, "larena");
+        const built = sfBuild(["package", "--name", "larena", "--ui-source", uiSource, "--out", out], product);
+        assert.equal(built.status, 0, JSON.stringify(built.value.error));
+        assert.match(fs.readFileSync(path.join(out, "smart/rule.js"), "utf8"), /registerPackage\("larena", \{/u);
+        assert.equal(fs.readFileSync(path.join(out, "component-tags.v1.json"), "utf8"), tags, "the file is the aliased name's, unchanged");
+        const receipt = JSON.parse(fs.readFileSync(path.join(out, "package-receipt.json"), "utf8"));
+        assert.equal(receipt.package, "larena");
+        assert.equal(receipt.component_tags.package, "acme");
+        assert.deepEqual(receipt.component_tags.alias, { of: "acme", remove_after: "2999-12-31", reference: "packages/larena.package.json" });
+
+        // Under a name that is no alias of the file's package, the build is refused.
+        const other = sfBuild(["package", "--name", "other", "--ui-source", uiSource, "--out", path.join(root, "other"), "--workspace", path.join(root, "other-ws")], product);
+        assert.equal(other.status, 1);
+        assert.match(fs.readFileSync(path.join(root, "other-ws/report.json"), "utf8"), /entries of package acme, built as other/u);
     }
     finally
     {

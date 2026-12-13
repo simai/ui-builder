@@ -19,9 +19,10 @@
 // prepares frozen dependency runtimes for the builder and for the overlay
 // (ui-source's package.json and yarn.lock), and runs
 // scripts/run-package-product-build.cjs. wave-1/output/package/<name> holds
-// smart/ (the package's folders and rule.js), and beside it a set's passport
-// set.json and the package's contracts/component-tags.v1.json when the package
-// folder holds them; wave-1/overlay is the tree the
+// smart/ (the package's folders and rule.js) and a set's passport set.json;
+// the package's contracts/component-tags.v1.json, when its folder holds one, is
+// not product: it is copied to wave-1/output/assets/<name>/component-tags.v1.json,
+// a release asset of its own beside the archive; wave-1/overlay is the tree the
 // package's tests run in. scripts/write-package-receipt.py turns report.json
 // into the package receipt a consumer pins.
 
@@ -31,9 +32,11 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const {
     COMPONENT_TAGS,
+    COMPONENT_TAGS_ASSET,
     RULE_FILE,
     assertPackageName,
     checkComponentTags,
+    packageAliasOf,
     git,
     materializePackageOverlay,
     readPackageRuleFile,
@@ -230,20 +233,26 @@ function runWave(waveName, context)
     }
 
     // The package's component tags (ui-source's format
-    // simai.framework.component-tags), copied beside smart/ unchanged when the
-    // package folder holds them, after the rule file they must agree with.
+    // simai.framework.component-tags): checked against the rule file and copied
+    // unchanged, outside the product, as a release asset of its own. The
+    // archive stays smart/ (and a set's set.json) only: consumers (Larena's
+    // runtime packer) refuse any other entry. A build under a dated alias of
+    // the package's name (ui-source packages/<name>.package.json alias_of,
+    // until remove_after) takes the file of the name it aliases.
     const tags = packageFile(context, overlay.package_revision, COMPONENT_TAGS);
+    const alias = tags ? packageAliasOf(overlayRoot, context.packageName) : null;
+    const assetRoot = path.join(waveRoot, "output", "assets", context.packageName);
 
     if (tags)
     {
         checkComponentTags(tags, context.packageName,
-            readPackageRuleFile(fs.readFileSync(path.join(outputRoot, RULE_FILE), "utf8")).rules);
-        fs.mkdirSync(path.join(outputRoot, path.dirname(COMPONENT_TAGS)), { recursive: true });
-        fs.writeFileSync(path.join(outputRoot, COMPONENT_TAGS), tags);
+            readPackageRuleFile(fs.readFileSync(path.join(outputRoot, RULE_FILE), "utf8")).rules, { alias });
+        fs.mkdirSync(assetRoot, { recursive: true });
+        fs.writeFileSync(path.join(assetRoot, COMPONENT_TAGS_ASSET), tags);
     }
 
     // The product is the package's own folders and the rule file, nothing
-    // else, and beside them a set's passport and the component tags.
+    // else, and a set's passport beside them.
     const top = fs.readdirSync(path.join(outputRoot, "smart")).sort();
     const expected = [
         ...overlay.components,
@@ -252,13 +261,10 @@ function runWave(waveName, context)
         `${path.basename(RULE_FILE)}.gz`,
     ].sort();
     const root = fs.readdirSync(outputRoot).sort().join();
-    const expectedRoot = [...(tags ? [path.dirname(COMPONENT_TAGS)] : []), ...(set.passport ? ["set.json"] : []), "smart"].join();
-    const contracts = tags ? fs.readdirSync(path.join(outputRoot, path.dirname(COMPONENT_TAGS))).join() : "";
 
-    if (JSON.stringify(top) !== JSON.stringify(expected) || root !== expectedRoot
-        || contracts !== (tags ? path.basename(COMPONENT_TAGS) : ""))
+    if (JSON.stringify(top) !== JSON.stringify(expected) || root !== (set.passport ? "set.json,smart" : "smart"))
     {
-        throw new Error(`${waveName}/package holds ${root} and smart/${top.join(", smart/")}; expected ${expectedRoot} and smart/${expected.join(", smart/")}`);
+        throw new Error(`${waveName}/package holds ${top.join(", ")}; expected ${expected.join(", ")}`);
     }
 
     const files = filesUnder(outputRoot);
@@ -274,7 +280,14 @@ function runWave(waveName, context)
     return {
         ...overlay,
         ...(set.passport ? { set: { passport: "set.json", sha256: sha256(set.passport), api: set.api || null } } : {}),
-        ...(tags ? { component_tags: { path: COMPONENT_TAGS, sha256: sha256(tags) } } : {}),
+        ...(tags ? {
+            component_tags: {
+                source: COMPONENT_TAGS,
+                path: path.relative(context.workspaceRoot, path.join(assetRoot, COMPONENT_TAGS_ASSET)).split(path.sep).join("/"),
+                sha256: sha256(tags),
+                ...(alias ? { alias } : {}),
+            },
+        } : {}),
         runtime,
         ...(core ? { core } : {}),
         files,
@@ -422,7 +435,8 @@ function main()
         report.products = {
             package: {
                 byte_identical: first.manifest_sha256 === second.manifest_sha256
-                    && JSON.stringify(first.files) === JSON.stringify(second.files),
+                    && JSON.stringify(first.files) === JSON.stringify(second.files)
+                    && first.component_tags?.sha256 === second.component_tags?.sha256,
                 files_count: first.files_count,
                 manifest_sha256: first.manifest_sha256,
             },

@@ -58,6 +58,7 @@ NAME="${RELEASE%-*}"
 FILES=("$ASSETS/package-$RELEASE.tar" "$ASSETS/package-$NAME.tar" "$ASSETS/package-$NAME.tar.sha256" "$ASSETS/package-receipt.json")
 [ -f "$ASSETS/set-$RELEASE.json" ] && FILES+=("$ASSETS/set-$RELEASE.json")
 [ -f "$ASSETS/pair-range.json" ] && FILES+=("$ASSETS/pair-range.json")
+[ -f "$ASSETS/component-tags.v1.json" ] && FILES+=("$ASSETS/component-tags.v1.json")
 if [ -z "$TITLE" ]; then
     VERSION="$(python3 -c 'import json,sys
 try: print(json.load(open(sys.argv[1]))["release"]["version"])

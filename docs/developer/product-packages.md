@@ -298,9 +298,9 @@ relations as registry ids. A missing reference is a warning
 
 `sf-build package` runs the steps below and lays the result into an output
 path of the product's choice (`--out`, or `out` in `sf-build.config.json`):
-`<out>/smart/...`, a set's passport `<out>/set.json`, the package's
-`<out>/contracts/component-tags.v1.json` when it has one,
-`package-receipt.json` and `package-<name>.tar` (`architecture-sf-build.md`).
+`<out>/smart/...`, a set's passport `<out>/set.json`, `package-receipt.json`,
+`package-<name>.tar` and, when the package has them, its component tags
+`<out>/component-tags.v1.json` (`architecture-sf-build.md`).
 The scripts themselves:
 
 ```bash
@@ -325,15 +325,25 @@ release's own file names the package under `elsewhere`). The build:
 - checks it against the rule file it built: the format, every entry of this
   package and `counts` saying so, and the tags with a rule exactly the tags
   the rule file lists, each under the rule that lists it;
-- copies it unchanged to `contracts/component-tags.v1.json` beside `smart/`,
-  so it is in the output's files, its manifest digest and the archive, and the
-  report gets a `component_tags` block (its path and sha256);
+- a build under a dated alias of the package's name (ui-source
+  `src/core/contracts/packages/<name>.package.json` with `alias_of`, such as
+  `larena` for `pro` until 2027-01-01) takes the file of the name it aliases,
+  until its `remove_after`;
+- copies it unchanged to `wave-<n>/output/assets/<name>/component-tags.v1.json`,
+  outside the output: the output and `package-<name>.tar` stay `smart/` (and a
+  set's `set.json`) only, byte for byte what they are without the file --
+  consumers such as Larena's runtime packer refuse any other archive entry;
+  the report gets a `component_tags` block (source, path, sha256, alias);
 - the receipt checks the copied bytes against the report and the file against
-  the rule file again, and adds a `component_tags` block (path, sha256,
-  entries).
+  the rule file again, writes it beside the archive as `component-tags.v1.json`
+  (`--component-tags`), and records it as an asset of its own: a
+  `component_tags` block with the asset name, source path, sha256, size,
+  package, entries and alias;
+- the release route (`publish-package-release.sh`,
+  `package-release-assets.py`, `upload-package-release.sh`) uploads it as the
+  release asset `component-tags.v1.json` and checks it against the receipt.
 
-Nothing else may lie beside `smart/` (and a set's `set.json`). A package
-without the file builds exactly as before.
+A package without the file builds exactly as before.
 
 ## Consuming a package
 

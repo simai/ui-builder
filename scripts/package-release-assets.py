@@ -14,6 +14,10 @@ is a GitHub release on the set's repository. It carries:
   set-<set>-<12>.json       the passport stamped with its release block
                             (a set's release only: a package whose receipt
                             has no set block carries none);
+  component-tags.v1.json    the package's component tags, when its receipt
+                            has a component_tags block (its sha256 is the
+                            block's); never an entry of the archive, which
+                            stays smart/ (and set.json) only;
   pair-range.json           a set release over a free pair: its pair range
                             (simai.framework.set-pair-range v1,
                             set-pair-range.py write). Optional: releases
@@ -67,7 +71,10 @@ def parse_release(identifier):
     return match['set'], match['hex']
 
 
-def names(identifier, is_set=True):
+COMPONENT_TAGS = 'component-tags.v1.json'
+
+
+def names(identifier, is_set=True, has_tags=False):
     name, _ = parse_release(identifier)
     value = {
         'versioned': f'package-{identifier}.tar',
@@ -77,6 +84,8 @@ def names(identifier, is_set=True):
     }
     if is_set:
         value['passport'] = f'set-{identifier}.json'
+    if has_tags:
+        value['component_tags'] = COMPONENT_TAGS
     return value
 
 
@@ -88,7 +97,7 @@ def check_folder(folder, identifier, lock=None):
     if not receipt_path.is_file():
         raise AssetError(f'{identifier}: missing assets package-receipt.json')
     receipt = json.loads(receipt_path.read_text(encoding='utf-8'))
-    expected = names(identifier, bool(receipt.get('set')))
+    expected = names(identifier, bool(receipt.get('set')), bool(receipt.get('component_tags')))
     missing = [asset for asset in expected.values() if not (folder / asset).is_file()]
     if missing:
         raise AssetError(f'{identifier}: missing assets ' + ', '.join(missing))
@@ -107,6 +116,8 @@ def check_folder(folder, identifier, lock=None):
         passport = json.loads((folder / expected['passport']).read_text(encoding='utf-8'))
         if passport.get('id') != name or (passport.get('release') or {}).get('id') != identifier:
             raise AssetError(f'{identifier}: {expected["passport"]} is not the stamped passport of {identifier}')
+    if 'component_tags' in expected and sha(folder / expected['component_tags']) != receipt['component_tags'].get('sha256'):
+        raise AssetError(f'{identifier}: {expected["component_tags"]} is not the component tags the receipt names')
     if (folder / RANGE).is_file():
         check_range(folder / RANGE, identifier, archive, sha(folder / expected['receipt']))
     if lock is not None:
@@ -158,7 +169,10 @@ def prepare_phase(args):
     if out.exists() and any(out.iterdir()):
         raise AssetError(f'{out} is not empty')
     out.mkdir(parents=True, exist_ok=True)
-    expected = names(args.release, is_set)
+    has_tags = bool(receipt.get('component_tags'))
+    if has_tags and not (work / COMPONENT_TAGS).is_file():
+        raise AssetError(f'no {COMPONENT_TAGS} in {work}: the receipt names the package\'s component tags')
+    expected = names(args.release, is_set, has_tags)
     shutil.copyfile(built, out / expected['versioned'])
     shutil.copyfile(built, out / expected['archive'])
     archive = sha(out / expected['archive'])
@@ -166,6 +180,8 @@ def prepare_phase(args):
     shutil.copyfile(receipt_path, out / expected['receipt'])
     if is_set:
         shutil.copyfile(passport, out / expected['passport'])
+    if has_tags:
+        shutil.copyfile(work / COMPONENT_TAGS, out / expected['component_tags'])
     laid = sorted(expected.values())
     if (work / RANGE).is_file():
         shutil.copyfile(work / RANGE, out / RANGE)
@@ -188,7 +204,7 @@ def check_phase(args):
                     raise AssetError(f'{args.release} on {args.github}: {asset} could not be downloaded: {done.stderr.strip()}')
             download('package-receipt.json')
             receipt = json.loads((Path(folder) / 'package-receipt.json').read_text(encoding='utf-8'))
-            for asset in names(args.release, bool(receipt.get('set'))).values():
+            for asset in names(args.release, bool(receipt.get('set')), bool(receipt.get('component_tags'))).values():
                 if asset != 'package-receipt.json':
                     download(asset)
             listed = subprocess.run(['gh', 'release', 'view', args.release, '-R', args.github, '--json', 'assets', '-q', '.assets[].name'],
