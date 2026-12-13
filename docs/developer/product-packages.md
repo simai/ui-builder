@@ -298,8 +298,10 @@ relations as registry ids. A missing reference is a warning
 
 `sf-build package` runs the steps below and lays the result into an output
 path of the product's choice (`--out`, or `out` in `sf-build.config.json`):
-`<out>/smart/...`, a set's passport `<out>/set.json`, `package-receipt.json`
-and `package-<name>.tar` (`architecture-sf-build.md`). The scripts themselves:
+`<out>/smart/...`, a set's passport `<out>/set.json`, the package's
+`<out>/contracts/component-tags.v1.json` when it has one,
+`package-receipt.json` and `package-<name>.tar` (`architecture-sf-build.md`).
+The scripts themselves:
 
 ```bash
 node <ui-builder>/scripts/verify-package-reproducibility.cjs \
@@ -311,6 +313,27 @@ python3 <ui-builder>/scripts/write-package-receipt.py \
 
 Then it copies `<workspace>/wave-1/output/package/<name>/smart` into its own
 distribution (or unpacks `package-<name>.tar`), and records the receipt.
+
+## The package's component tags
+
+A package folder may hold `contracts/component-tags.v1.json`: every `sf-*`
+tag the package ships, in ui-source's format `simai.framework.component-tags`
+1 (schema `core/contracts/component-tags.v1.schema.json` of the free release,
+written by ui-source's `scripts/generate-component-tags.mjs`; the free
+release's own file names the package under `elsewhere`). The build:
+
+- checks it against the rule file it built: the format, every entry of this
+  package and `counts` saying so, and the tags with a rule exactly the tags
+  the rule file lists, each under the rule that lists it;
+- copies it unchanged to `contracts/component-tags.v1.json` beside `smart/`,
+  so it is in the output's files, its manifest digest and the archive, and the
+  report gets a `component_tags` block (its path and sha256);
+- the receipt checks the copied bytes against the report and the file against
+  the rule file again, and adds a `component_tags` block (path, sha256,
+  entries).
+
+Nothing else may lie beside `smart/` (and a set's `set.json`). A package
+without the file builds exactly as before.
 
 ## Consuming a package
 

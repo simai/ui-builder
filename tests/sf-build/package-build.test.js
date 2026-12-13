@@ -281,3 +281,56 @@ test("sf-build package lays a component set with its passport set.json beside sm
         fs.rmSync(root, { force: true, recursive: true });
     }
 });
+
+/** ui-source's component-tags format for the fixture's one element. */
+function widgetTags(rule = "cl-widget")
+{
+    return `${JSON.stringify({
+        $schema: "https://simai.io/contracts/component-tags.v1.schema.json",
+        schema: "simai.framework.component-tags",
+        schema_version: 1,
+        summary: "fixture",
+        counts: { acme: 1 },
+        elsewhere: [],
+        entries: [{ tag: "sf-widget", package: "acme", version: "1.0.0", loaded_by: "loader", rule, id: "smart.widget" }],
+    }, null, 2)}\n`;
+}
+
+test("sf-build package lays a package's contracts/component-tags.v1.json beside smart/ and in its archive", { timeout: TIMEOUT }, async () => {
+    const { product, root, uiSource } = fixture();
+
+    try
+    {
+        const tags = widgetTags();
+        fs.mkdirSync(path.join(product, "resources/ui/contracts"), { recursive: true });
+        fs.writeFileSync(path.join(product, "resources/ui/contracts/component-tags.v1.json"), tags);
+        git(product, "add", "-A");
+        git(product, "commit", "-q", "-m", "component tags");
+
+        const out = path.join(root, "out");
+        const built = sfBuild(["package", "--ui-source", uiSource, "--out", out], product);
+        assert.equal(built.status, 0, JSON.stringify(built.value.error));
+        assert.equal(built.value.out.component_tags, path.join(out, "contracts/component-tags.v1.json"));
+        assert.deepEqual(fs.readdirSync(out).sort(), ["contracts", "package-acme.tar", "package-receipt.json", "smart"]);
+        assert.deepEqual(fs.readdirSync(path.join(out, "contracts")), ["component-tags.v1.json"]);
+        assert.equal(fs.readFileSync(path.join(out, "contracts/component-tags.v1.json"), "utf8"), tags, "laid byte for byte");
+
+        const receipt = JSON.parse(fs.readFileSync(path.join(out, "package-receipt.json"), "utf8"));
+        assert.deepEqual(receipt.component_tags, { path: "contracts/component-tags.v1.json", sha256: sha256(tags), entries: 1 });
+        assert.ok(receipt.files.some(item => item.path === "contracts/component-tags.v1.json"));
+        const listing = spawnSync("tar", ["-tf", path.join(out, "package-acme.tar")], { encoding: "utf8" });
+        assert.match(listing.stdout, /^contracts\/component-tags\.v1\.json$/mu);
+
+        // A file that disagrees with the rule file stops the build; nothing is laid.
+        fs.writeFileSync(path.join(product, "resources/ui/contracts/component-tags.v1.json"), widgetTags("cl-other"));
+        git(product, "commit", "-q", "-am", "wrong rule");
+        const refused = sfBuild(["package", "--ui-source", uiSource, "--out", path.join(root, "refused"), "--workspace", path.join(root, "refused-ws")], product);
+        assert.equal(refused.status, 1);
+        assert.match(fs.readFileSync(path.join(root, "refused-ws/report.json"), "utf8"), /sf-widget: the entry names rule cl-other, cl-widget lists it/u);
+        assert.ok(!fs.existsSync(path.join(root, "refused")), "nothing is laid");
+    }
+    finally
+    {
+        fs.rmSync(root, { force: true, recursive: true });
+    }
+});

@@ -21,7 +21,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
 const { undeclaredRelations } = require("./packageRelations");
-const { resolvePackageSource } = require("./packageProduct");
+const { COMPONENT_TAGS, resolvePackageSource } = require("./packageProduct");
 const { buildThemePackage, layThemePackage, themeReceipt } = require("./themePackage");
 
 const {
@@ -506,7 +506,8 @@ async function runReceipt(reportPath, ui, onProgress)
 }
 
 /**
- * Lay <out>/smart, a set's passport <out>/set.json, package-receipt.json and
+ * Lay <out>/smart, a set's passport <out>/set.json, the package's component
+ * tags <out>/contracts/component-tags.v1.json, package-receipt.json and
  * package-<name>.tar.
  */
 function layPackage(out, report, workspaceRoot, receiptFiles)
@@ -515,7 +516,8 @@ function layPackage(out, report, workspaceRoot, receiptFiles)
     const output = path.join(workspaceRoot, report.output);
     // The product is what the build wrote: smart/ and, for a component set,
     // its passport set.json beside it (verify-package-reproducibility.cjs).
-    const product = report.set ? ["set.json", "smart"] : ["smart"];
+    // and the package's component tags beside them.
+    const product = [...(report.set ? ["set.json"] : []), ...(report.component_tags ? [COMPONENT_TAGS] : []), "smart"];
     const laidFiles = new Set(["package-receipt.json", receipt.output.archive]);
 
     layOut(out, staging => {
@@ -524,6 +526,12 @@ function layPackage(out, report, workspaceRoot, receiptFiles)
         if (report.set)
         {
             fs.copyFileSync(path.join(output, "set.json"), path.join(staging, "set.json"));
+        }
+
+        if (report.component_tags)
+        {
+            fs.mkdirSync(path.join(staging, path.dirname(COMPONENT_TAGS)), { recursive: true });
+            fs.copyFileSync(path.join(output, COMPONENT_TAGS), path.join(staging, COMPONENT_TAGS));
         }
 
         fs.copyFileSync(receiptPath, path.join(staging, "package-receipt.json"));
@@ -550,6 +558,7 @@ function layPackage(out, report, workspaceRoot, receiptFiles)
         archive: path.join(out, receipt.output.archive),
         receipt: path.join(out, "package-receipt.json"),
         ...(report.set ? { passport: path.join(out, "set.json") } : {}),
+        ...(report.component_tags ? { component_tags: path.join(out, COMPONENT_TAGS) } : {}),
         root: out,
         runtime: path.join(out, "smart"),
     };

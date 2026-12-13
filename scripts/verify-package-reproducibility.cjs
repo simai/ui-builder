@@ -19,7 +19,9 @@
 // prepares frozen dependency runtimes for the builder and for the overlay
 // (ui-source's package.json and yarn.lock), and runs
 // scripts/run-package-product-build.cjs. wave-1/output/package/<name> holds
-// smart/ (the package's folders and rule.js); wave-1/overlay is the tree the
+// smart/ (the package's folders and rule.js), and beside it a set's passport
+// set.json and the package's contracts/component-tags.v1.json when the package
+// folder holds them; wave-1/overlay is the tree the
 // package's tests run in. scripts/write-package-receipt.py turns report.json
 // into the package receipt a consumer pins.
 
@@ -28,10 +30,13 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const {
+    COMPONENT_TAGS,
     RULE_FILE,
     assertPackageName,
+    checkComponentTags,
     git,
     materializePackageOverlay,
+    readPackageRuleFile,
     resolvePackageSource,
 } = require("../libs/packageProduct");
 const { validateCoreDeclaration } = require("../libs/packageCore");
@@ -224,8 +229,21 @@ function runWave(waveName, context)
         fs.writeFileSync(path.join(outputRoot, "set.json"), set.passport);
     }
 
+    // The package's component tags (ui-source's format
+    // simai.framework.component-tags), copied beside smart/ unchanged when the
+    // package folder holds them, after the rule file they must agree with.
+    const tags = packageFile(context, overlay.package_revision, COMPONENT_TAGS);
+
+    if (tags)
+    {
+        checkComponentTags(tags, context.packageName,
+            readPackageRuleFile(fs.readFileSync(path.join(outputRoot, RULE_FILE), "utf8")).rules);
+        fs.mkdirSync(path.join(outputRoot, path.dirname(COMPONENT_TAGS)), { recursive: true });
+        fs.writeFileSync(path.join(outputRoot, COMPONENT_TAGS), tags);
+    }
+
     // The product is the package's own folders and the rule file, nothing
-    // else, and a set's passport beside them.
+    // else, and beside them a set's passport and the component tags.
     const top = fs.readdirSync(path.join(outputRoot, "smart")).sort();
     const expected = [
         ...overlay.components,
@@ -234,10 +252,13 @@ function runWave(waveName, context)
         `${path.basename(RULE_FILE)}.gz`,
     ].sort();
     const root = fs.readdirSync(outputRoot).sort().join();
+    const expectedRoot = [...(tags ? [path.dirname(COMPONENT_TAGS)] : []), ...(set.passport ? ["set.json"] : []), "smart"].join();
+    const contracts = tags ? fs.readdirSync(path.join(outputRoot, path.dirname(COMPONENT_TAGS))).join() : "";
 
-    if (JSON.stringify(top) !== JSON.stringify(expected) || root !== (set.passport ? "set.json,smart" : "smart"))
+    if (JSON.stringify(top) !== JSON.stringify(expected) || root !== expectedRoot
+        || contracts !== (tags ? path.basename(COMPONENT_TAGS) : ""))
     {
-        throw new Error(`${waveName}/package holds ${top.join(", ")}; expected ${expected.join(", ")}`);
+        throw new Error(`${waveName}/package holds ${root} and smart/${top.join(", smart/")}; expected ${expectedRoot} and smart/${expected.join(", smart/")}`);
     }
 
     const files = filesUnder(outputRoot);
@@ -253,6 +274,7 @@ function runWave(waveName, context)
     return {
         ...overlay,
         ...(set.passport ? { set: { passport: "set.json", sha256: sha256(set.passport), api: set.api || null } } : {}),
+        ...(tags ? { component_tags: { path: COMPONENT_TAGS, sha256: sha256(tags) } } : {}),
         runtime,
         ...(core ? { core } : {}),
         files,
@@ -393,6 +415,7 @@ function main()
         report.source_revision = first.source_revision;
         report.components = first.components;
         if (first.set) report.set = first.set;
+        if (first.component_tags) report.component_tags = first.component_tags;
         report.runtime = first.runtime;
         if (first.core) report.core = first.core;
         report.output = path.join("wave-1", "output", "package", context.packageName).split(path.sep).join("/");

@@ -36,6 +36,13 @@ the licence of package.json, the ui-source revision the build was over; with
 families it claims are the ones the shared name registry gives it. A set has
 no package reference in the free release: SIMAI Framework keeps none.
 
+A package may carry its component tags, contracts/component-tags.v1.json
+(format simai.framework.component-tags 1, ui-source
+core/contracts/component-tags.v1.schema.json), beside smart/ in the output.
+Its receipt adds a `component_tags` block, and the file is checked against the
+build: the bytes the build copied, every entry of this package, and the tags
+with a rule exactly the tags the rule file lists, each under its own rule.
+
 Usage:
   write-package-receipt.py --report WORKSPACE/report.json [--ui UI]
       [--registry NAMES_JSON] [--output FILE] [--archive FILE]
@@ -58,6 +65,7 @@ RUNTIME_PATH = 'smart'
 RULE_FILE = 'smart/rule.js'
 RULE_FILE_PATTERN = re.compile(r'(?s)(?://[^\n]*\n)*SF\.RuleLoader\.registerPackage\("([a-z][a-z0-9-]*)", \{\n(?:  api: "(cl-[a-z][a-z0-9-]*)",\n)?  rules: (.*),\n\}\);\n')
 SET_PASSPORT = 'set.json'
+COMPONENT_TAGS = 'contracts/component-tags.v1.json'
 # Former Smart rule names the free release still answers to: each is a dated
 # redirect to a current rule (the Loader takes a relation that names one as its
 # target) until its remove_after, inclusive.
@@ -177,6 +185,43 @@ def check_set(report, output_root, name, rules, licence, registry_path):
         'requires_sets': passport.get('requires_sets', []),
         'registry': registry,
     }
+
+
+def check_component_tags(report, output_root, name, rules):
+    """A package's component tags against its own build."""
+    path = Path(output_root) / COMPONENT_TAGS
+    data = path.read_bytes()
+    if sha(data) != report['component_tags']['sha256']:
+        raise ReceiptError(f'{COMPONENT_TAGS} is not the file the build copied')
+    value = json.loads(data)
+    problems = []
+    if value.get('schema') != 'simai.framework.component-tags' or value.get('schema_version') != 1:
+        problems.append('not simai.framework.component-tags, schema_version 1')
+    entries = value.get('entries') if isinstance(value.get('entries'), list) else []
+    if not entries:
+        problems.append('no entries')
+    others = sorted({str(entry.get('package')) for entry in entries} - {name})
+    if others:
+        problems.append(f'entries of package {", ".join(others)}, built as {name}')
+    if value.get('counts') != {name: len(entries)}:
+        problems.append(f'counts {value.get("counts")}, {len(entries)} entries of {name}')
+    listed = {}
+    for rule_name, rule in rules.items():
+        for tag in rule.get('tags') or []:
+            listed[tag] = rule_name
+    said = {entry.get('tag'): entry.get('rule') for entry in entries if entry.get('rule') is not None}
+    if len(said) != len([entry for entry in entries if entry.get('rule') is not None]) or len({entry.get('tag') for entry in entries}) != len(entries):
+        problems.append('a tag is listed twice')
+    for tag in sorted(set(listed) - set(said)):
+        problems.append(f'{tag}: rule {listed[tag]} lists it, no entry does')
+    for tag in sorted(set(said) - set(listed)):
+        problems.append(f'{tag}: the entry names rule {said[tag]}, no rule lists it')
+    for tag in sorted(set(said) & set(listed)):
+        if said[tag] != listed[tag]:
+            problems.append(f'{tag}: the entry names rule {said[tag]}, {listed[tag]} lists it')
+    if problems:
+        raise ReceiptError(f'{COMPONENT_TAGS} and the build disagree:\n  ' + '\n  '.join(problems))
+    return {'path': COMPONENT_TAGS, 'sha256': report['component_tags']['sha256'], 'entries': len(entries)}
 
 
 # The shared name registry a set's receipt is checked against (--registry);
@@ -538,6 +583,9 @@ def build_receipt(args):
     licence = read_licence(source['root'], source['revision'], source['path'])
     is_set = bool(report.get('set'))
     set_block = check_set(report, output_root, name, component_rules, licence, args.registry) if is_set else None
+    tags_block = check_component_tags(report, output_root, name, component_rules) if report.get('component_tags') else None
+    if tags_block is None and (output_root / COMPONENT_TAGS).exists():
+        raise ReceiptError(f'{COMPONENT_TAGS} is in the output, but the report did not copy it')
 
     archive = deterministic_tar(output_root, files)
     archive_path = Path(args.archive) if args.archive else workspace / f'package-{name}.tar'
@@ -623,6 +671,7 @@ def build_receipt(args):
             'module_users': core.get('module_users', {}),
         }} if core else {}),
         **({'set': set_block} if set_block else {}),
+        **({'component_tags': tags_block} if tags_block else {}),
         'files': files,
         'claims': {'production_ready': False},
     }

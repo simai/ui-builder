@@ -96,7 +96,10 @@ case "$BRANCH" in main|master) fail "$REPO is on $BRANCH: publish on a release b
 git -C "$REPO" cat-file -e "$PACKAGE_REVISION^{commit}" || fail "$REPO does not hold the built revision $PACKAGE_REVISION"
 git -C "$REPO" merge-base --is-ancestor "$PACKAGE_REVISION" HEAD || fail "the built revision ${PACKAGE_REVISION:0:12} is not on $BRANCH"
 if [ -f "$OUTPUT/set.json" ]; then
-    [ "$(ls "$OUTPUT" | tr '\n' ' ' | sed 's/ $//')" = 'set.json smart' ] || fail "a set's output root holds set.json and smart/ only"
+    case "$(ls "$OUTPUT" | tr '\n' ' ' | sed 's/ $//')" in
+        'set.json smart'|'contracts set.json smart') ;;
+        *) fail "a set's output root holds set.json, smart/ and contracts/component-tags.v1.json only" ;;
+    esac
 fi
 DIST="${PACKAGE_PATH:+$PACKAGE_PATH/}$OUT"
 git -C "$REPO" check-ignore -q "$DIST/probe" && fail "$REPO ignores $DIST (.gitignore): the release would not carry it"

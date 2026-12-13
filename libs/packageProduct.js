@@ -39,6 +39,10 @@ const LEGACY_SOURCE_LOCK_SCHEMAS = Object.freeze(["simai.framework-pro.source-lo
 // tests and docs come along so the same overlay serves the package's tests.
 const OVERLAY_DIRECTORIES = Object.freeze(["src", "tests", "docs"]);
 const RULE_FILE = "smart/rule.js";
+// The package's component tags, in ui-source's format (simai.framework.component-tags
+// 1, src/core/contracts/component-tags.v1.schema.json): copied from the package
+// folder beside smart/ unchanged, the one file a package may add there.
+const COMPONENT_TAGS = "contracts/component-tags.v1.json";
 
 function compareCodeUnits(left, right)
 {
@@ -507,8 +511,97 @@ function sha256(value)
     return crypto.createHash("sha256").update(value).digest("hex");
 }
 
+/**
+ * A package's component tags (`bytes`, its contracts/component-tags.v1.json)
+ * against the rules its build wrote: the format, every entry of `packageName`
+ * and counts saying so, one entry per tag, and the tags with a rule exactly
+ * the tags the rules list, each under the rule that lists it. Throws on a
+ * disagreement; answers the parsed file.
+ */
+function checkComponentTags(bytes, packageName, rules)
+{
+    let value;
+
+    try
+    {
+        value = JSON.parse(bytes.toString("utf8"));
+    }
+    catch (error)
+    {
+        throw new Error(`${COMPONENT_TAGS} is not JSON: ${error.message}`);
+    }
+
+    const problems = [];
+
+    if (value?.schema !== "simai.framework.component-tags" || value?.schema_version !== 1)
+    {
+        throw new Error(`${COMPONENT_TAGS} is not simai.framework.component-tags, schema_version 1`);
+    }
+
+    const entries = Array.isArray(value.entries) ? value.entries : [];
+
+    if (entries.length === 0)
+    {
+        problems.push("no entries");
+    }
+
+    const others = [...new Set(entries.map(entry => String(entry?.package)))].filter(name => name !== packageName).sort(compareCodeUnits);
+
+    if (others.length > 0)
+    {
+        problems.push(`entries of package ${others.join(", ")}, built as ${packageName}`);
+    }
+
+    if (JSON.stringify(value.counts) !== JSON.stringify({ [packageName]: entries.length }))
+    {
+        problems.push(`counts ${JSON.stringify(value.counts)}, ${entries.length} entries of ${packageName}`);
+    }
+
+    if (new Set(entries.map(entry => entry?.tag)).size !== entries.length)
+    {
+        problems.push("a tag is listed twice");
+    }
+
+    const listed = new Map();
+
+    for (const [name, rule] of Object.entries(rules))
+    {
+        for (const tag of rule?.tags || [])
+        {
+            listed.set(tag, name);
+        }
+    }
+
+    const said = new Map(entries.filter(entry => entry?.rule !== null && entry?.rule !== undefined).map(entry => [entry.tag, entry.rule]));
+
+    for (const tag of [...listed.keys()].sort(compareCodeUnits))
+    {
+        if (!said.has(tag))
+        {
+            problems.push(`${tag}: rule ${listed.get(tag)} lists it, no entry does`);
+        }
+        else if (said.get(tag) !== listed.get(tag))
+        {
+            problems.push(`${tag}: the entry names rule ${said.get(tag)}, ${listed.get(tag)} lists it`);
+        }
+    }
+
+    for (const tag of [...said.keys()].filter(tag => !listed.has(tag)).sort(compareCodeUnits))
+    {
+        problems.push(`${tag}: the entry names rule ${said.get(tag)}, no rule lists it`);
+    }
+
+    if (problems.length > 0)
+    {
+        throw new Error(`${COMPONENT_TAGS} and the build disagree:\n  ${problems.join("\n  ")}`);
+    }
+
+    return value;
+}
+
 module.exports = {
     COMPONENT_FOLDER,
+    COMPONENT_TAGS,
     LEGACY_SOURCE_LOCK_SCHEMAS,
     OVERLAY_DIRECTORIES,
     PACKAGE_NAME,
@@ -516,6 +609,7 @@ module.exports = {
     SOURCE_LOCK,
     SOURCE_LOCK_SCHEMA,
     assertPackageName,
+    checkComponentTags,
     collectPackageRules,
     defaultRuleFileHeader,
     extractArchive,
